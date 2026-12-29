@@ -43,15 +43,19 @@ let ctx, stream, processor, audioChunks = [], glitchTimer, wavBlob;
 
 function hacerCurvaDistorsion(cantidad) {
   const n = 44100, curve = new Float32Array(n);
+  // Curva suave para dar cuerpo sin tapar la voz con ruido
+  const k = cantidad * 0.25;
   for (let i = 0; i < n; ++i) {
     const x = (i * 2) / n - 1;
-    curve[i] = ((3 + cantidad) * x * 20 * (Math.PI / 180)) / (Math.PI + cantidad * Math.abs(x));
+    curve[i] = ((3 + k) * x * 20 * (Math.PI / 180)) / (Math.PI + k * Math.abs(x));
   }
   return curve;
 }
 
 function exportarWAV(chunks, sampleRate) {
   let largo = chunks.reduce((acc, c) => acc + c.length, 0);
+  // Bajamos levemente el sampleRate al exportar (0.88x) para dar tono grave fantasmal nítido
+  let srGrave = Math.floor(sampleRate * 0.88);
   let buffer = new ArrayBuffer(44 + largo * 2);
   let view = new DataView(buffer);
   const escribirStr = (offset, str) => {
@@ -64,8 +68,8 @@ function exportarWAV(chunks, sampleRate) {
   view.setUint32(16, 16, true);
   view.setUint16(20, 1, true);
   view.setUint16(22, 1, true);
-  view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * 2, true);
+  view.setUint32(24, srGrave, true);
+  view.setUint32(28, srGrave * 2, true);
   view.setUint16(32, 2, true);
   view.setUint16(34, 16, true);
   escribirStr(36, 'data');
@@ -83,44 +87,49 @@ function exportarWAV(chunks, sampleRate) {
 
 btnGrabar.onclick = async () => {
   try {
+    // Mantenemos noiseSuppression en true para que no entre ruido ambiente del celu
     stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
     });
     ctx = new (window.AudioContext || window.webkitAudioContext)();
     if (ctx.state === 'suspended') await ctx.resume();
 
     const src = ctx.createMediaStreamSource(stream);
 
-    const filtro = ctx.createBiquadFilter();
-    filtro.type = "bandpass";
-    filtro.frequency.value = 950;
-    filtro.Q.value = 1.2;
+    // 1. Realce de claridad vocal (para que se entienda cada palabra)
+    const filtroVoz = ctx.createBiquadFilter();
+    filtroVoz.type = "highshelf";
+    filtroVoz.frequency.value = 1800;
+    filtroVoz.gain.value = 6;
 
+    // 2. Saturación cálida y controlada (sin estática)
     const shaper = ctx.createWaveShaper();
     shaper.curve = hacerCurvaDistorsion(Number(dist.value));
     shaper.oversample = "2x";
 
-    const osc = ctx.createOscillator();
-    const oscGain = ctx.createGain();
-    osc.type = "sawtooth";
-    osc.frequency.value = 48;
-    oscGain.gain.value = 0.25;
-    osc.connect(oscGain);
-    osc.start();
+    // 3. Efecto Voz Doble Fantasmal (25ms de desfase)
+    const dobleVoz = ctx.createDelay();
+    dobleVoz.delayTime.value = 0.025;
+    const dobleGain = ctx.createGain();
+    dobleGain.gain.value = 0.65;
 
+    // 4. Eco del Vacío más limpio y profundo
     const delay = ctx.createDelay();
-    delay.delayTime.value = 0.14;
+    delay.delayTime.value = 0.16;
     const feedback = ctx.createGain();
-    feedback.gain.value = Number(eco.value) / 100;
+    feedback.gain.value = (Number(eco.value) / 100) * 0.65;
     delay.connect(feedback);
     feedback.connect(delay);
 
+    // 5. Micro-glitches cortos y sutiles (no cortan palabras enteras)
     const glitchGain = ctx.createGain();
     glitchTimer = setInterval(() => {
-      glitchGain.gain.value = Math.random() < 0.16 ? 0.05 : 1.0;
-    }, 65);
+      if (Math.random() < 0.12) {
+        glitchGain.gain.value = 0.25;
+        setTimeout(() => { glitchGain.gain.value = 1.0; }, 28);
+      }
+    }, 140);
 
-    // Captura directa kompatible con todos los Android
     audioChunks = [];
     processor = ctx.createScriptProcessor(2048, 1, 1);
     processor.onaudioprocess = (e) => {
@@ -131,19 +140,27 @@ btnGrabar.onclick = async () => {
     const mute = ctx.createGain();
     mute.gain.value = 0;
 
-    src.connect(filtro);
-    filtro.connect(shaper);
-    oscGain.connect(shaper);
+    // Conexiones limpias
+    src.connect(filtroVoz);
+    filtroVoz.connect(shaper);
+
+    // Voz principal + voz doble
     shaper.connect(glitchGain);
+    shaper.connect(dobleVoz);
+    dobleVoz.connect(dobleGain);
+    dobleGain.connect(glitchGain);
+
+    // Salida + eco del vacío
     glitchGain.connect(processor);
     glitchGain.connect(delay);
     delay.connect(processor);
+
     processor.connect(mute);
     mute.connect(ctx.destination);
 
     btnGrabar.disabled = true;
     btnParar.disabled = false;
-    estado.innerText = "● Grabando voz de Noli... hablá ahora";
+    estado.innerText = "● Grabando voz de Noli (Modo Nítido)...";
   } catch (err) {
     estado.innerText = "Error: " + err.name + " - " + err.message;
   }
