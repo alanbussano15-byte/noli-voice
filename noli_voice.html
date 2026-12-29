@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+< lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>N0LI // VOID VOICE</title>
+<style>
+  body { background:#05050a; color:#fff; font-family:monospace; text-align:center; padding:20px; margin:0; }
+  .box { border:2px solid #7b2cbf; box-shadow:0 0 18px #5a189a; background:#0b0914; padding:20px; border-radius:10px; max-width:400px; margin:auto; }
+  h1 { color:#c77dff; text-shadow:2px 2px #00f5d4; font-size:22px; margin-bottom:5px; }
+  p { color:#aaa; font-size:13px; }
+  button { width:100%; padding:14px; margin:8px 0; font-size:16px; font-weight:bold; font-family:monospace; border:2px solid #c77dff; background:#1a102e; color:#fff; border-radius:8px; cursor:pointer; }
+  button:active { background:#7b2cbf; }
+  button:disabled { opacity:0.4; }
+  .rec { border-color:#ff0055; color:#ff4d88; }
+  .slider-box { margin:12px 0; text-align:left; font-size:12px; color:#c77dff; }
+  input[type=range] { width:100%; accent-color:#c77dff; }
+  audio { width:100%; margin-top:12px; }
+</style>
+</head>
+<body>
+<div class="box">
+  <h1>[ N0LI // V0ID M0D ]</h1>
+  <p>Grabador con distorsión del Vacío, eco doble y cortes glitch</p>
+
+  <div class="slider-box">
+    <label>Corrupción / Distorsión: <span id="vDist">75</span>%</label>
+    <input type="range" id="dist" min="10" max="150" value="75" oninput="vDist.innerText=this.value">
+  </div>
+  <div class="slider-box">
+    <label>Eco del Vacío (Delay): <span id="vEco">45</span>%</label>
+    <input type="range" id="eco" min="0" max="80" value="45" oninput="vEco.innerText=this.value">
+  </div>
+
+  <button id="btnGrabar" class="rec">● GRABAR VOZ NOLI</button>
+  <button id="btnParar" disabled>■ DETENER Y PROCESAR</button>
+  <p id="estado">Listo para grabar...</p>
+  <audio id="player" controls style="display:none;"></audio>
+  <button id="btnDescargar" style="display:none; border-color:#00f5d4; color:#00f5d4;">⬇ GUARDAR AUDIO</button>
+</div>
+<script>
+let ctx, stream, processor, audioChunks = [], glitchTimer, wavBlob;
+
+function hacerCurvaDistorsion(cantidad) {
+  const n = 44100, curve = new Float32Array(n);
+  for (let i = 0; i < n; ++i) {
+    const x = (i * 2) / n - 1;
+    curve[i] = ((3 + cantidad) * x * 20 * (Math.PI / 180)) / (Math.PI + cantidad * Math.abs(x));
+  }
+  return curve;
+}
+
+function exportarWAV(chunks, sampleRate) {
+  let largo = chunks.reduce((acc, c) => acc + c.length, 0);
+  let buffer = new ArrayBuffer(44 + largo * 2);
+  let view = new DataView(buffer);
+  const escribirStr = (offset, str) => {
+    for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
+  };
+  escribirStr(0, 'RIFF');
+  view.setUint32(4, 36 + largo * 2, true);
+  escribirStr(8, 'WAVE');
+  escribirStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  escribirStr(36, 'data');
+  view.setUint32(40, largo * 2, true);
+
+  let offset = 44;
+  for (let chunk of chunks) {
+    for (let i = 0; i < chunk.length; i++, offset += 2) {
+      let s = Math.max(-1, Math.min(1, chunk[i]));
+      view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7FFF, true);
+    }
+  }
+  return new Blob([view], { type: 'audio/wav' });
+}
+
+btnGrabar.onclick = async () => {
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+    });
+    ctx = new (window.AudioContext || window.webkitAudioContext)();
+    if (ctx.state === 'suspended') await ctx.resume();
+
+    const src = ctx.createMediaStreamSource(stream);
+
+    const filtro = ctx.createBiquadFilter();
+    filtro.type = "bandpass";
+    filtro.frequency.value = 950;
+    filtro.Q.value = 1.2;
+
+    const shaper = ctx.createWaveShaper();
+    shaper.curve = hacerCurvaDistorsion(Number(dist.value));
+    shaper.oversample = "2x";
+
+    const osc = ctx.createOscillator();
+    const oscGain = ctx.createGain();
+    osc.type = "sawtooth";
+    osc.frequency.value = 48;
+    oscGain.gain.value = 0.25;
+    osc.connect(oscGain);
+    osc.start();
+
+    const delay = ctx.createDelay();
+    delay.delayTime.value = 0.14;
+    const feedback = ctx.createGain();
+    feedback.gain.value = Number(eco.value) / 100;
+    delay.connect(feedback);
+    feedback.connect(delay);
+
+    const glitchGain = ctx.createGain();
+    glitchTimer = setInterval(() => {
+      glitchGain.gain.value = Math.random() < 0.16 ? 0.05 : 1.0;
+    }, 65);
+
+    // Captura directa kompatible con todos los Android
+    audioChunks = [];
+    processor = ctx.createScriptProcessor(2048, 1, 1);
+    processor.onaudioprocess = (e) => {
+      const input = e.inputBuffer.getChannelData(0);
+      audioChunks.push(new Float32Array(input));
+    };
+
+    const mute = ctx.createGain();
+    mute.gain.value = 0;
+
+    src.connect(filtro);
+    filtro.connect(shaper);
+    oscGain.connect(shaper);
+    shaper.connect(glitchGain);
+    glitchGain.connect(processor);
+    glitchGain.connect(delay);
+    delay.connect(processor);
+    processor.connect(mute);
+    mute.connect(ctx.destination);
+
+    btnGrabar.disabled = true;
+    btnParar.disabled = false;
+    estado.innerText = "● Grabando voz de Noli... hablá ahora";
+  } catch (err) {
+    estado.innerText = "Error: " + err.name + " - " + err.message;
+  }
+};
+
+btnParar.onclick = () => {
+  clearInterval(glitchTimer);
+  if (processor) processor.disconnect();
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  const sr = ctx ? ctx.sampleRate : 44100;
+  if (ctx) ctx.close();
+
+  wavBlob = exportarWAV(audioChunks, sr);
+  player.src = URL.createObjectURL(wavBlob);
+  player.style.display = "block";
+  btnDescargar.style.display = "block";
+  estado.innerText = "¡Voz de Noli lista! Tocá Play para escuchar.";
+  btnGrabar.disabled = false;
+  btnParar.disabled = true;
+};
+
+btnDescargar.onclick = () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(wavBlob);
+  a.download = "noli_void_" + Date.now() + ".wav";
+  a.click();
+};
+</script>
+</body>
+</html>
